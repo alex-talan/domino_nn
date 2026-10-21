@@ -1,0 +1,12 @@
+project:
+  device: cpu
+ppo:
+  max_updates: 2
+  rollout_learner_decisions: 128
+  minibatch_size: 64
+  epochs_per_update: 2
+evaluation:
+  hands_per_major_opponent: 20
+  evaluate_every_updates: 1
+logging:
+  save_every_updates: 1

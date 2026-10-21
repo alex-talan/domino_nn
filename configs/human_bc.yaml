@@ -1,0 +1,4 @@
+training:
+  mode: human_bc
+human:
+  demonstrations_enabled: true

@@ -1,0 +1,4 @@
+training:
+  mode: self_play
+scripted:
+  initial_curriculum: C4

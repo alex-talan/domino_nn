@@ -1,0 +1,18 @@
+training:
+  mode: self_play
+project:
+  device: cpu
+ppo:
+  max_updates: 2
+  rollout_learner_decisions: 128
+  minibatch_size: 64
+  epochs_per_update: 2
+scripted:
+  initial_curriculum: C4
+evaluation:
+  hands_per_major_opponent: 20
+  evaluate_every_updates: 1
+self_play:
+  archive_every_updates: 1
+logging:
+  save_every_updates: 1

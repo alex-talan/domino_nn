@@ -1,0 +1,72 @@
+project:
+  name: DominoRL
+  schema_version: "1.0"
+  seed: 42
+  device: auto
+  torch_threads: 1
+rules:
+  ruleset_version: double_six_partnership_v1
+  num_players: 4
+  max_pip: 6
+  team_mapping: [0, 1, 0, 1]
+  opening_tile: [6, 6]
+  drawing_enabled: false
+encoding:
+  observation_version: obs104_v1
+  observation_size: 104
+  action_version: actions57_v1
+  action_size: 57
+model:
+  type: mlp_actor_critic
+  hidden_size: 256
+  recurrent: false
+training:
+  mode: scripted
+ppo:
+  learning_rate: 0.0003
+  gamma_per_own_decision: 0.99
+  gae_lambda: 0.95
+  clip_epsilon: 0.20
+  entropy_coef: 0.01
+  value_coef: 0.50
+  max_grad_norm: 0.50
+  epochs_per_update: 4
+  minibatch_size: 256
+  rollout_learner_decisions: 16384
+  max_updates: 1000
+  normalize_advantages: true
+  target_kl: 0.02
+self_play:
+  current_vs_current_probability: 0.50
+  current_vs_archive_probability: 0.30
+  current_vs_scripted_probability: 0.20
+  archive_max_checkpoints: 20
+  archive_every_updates: 10
+scripted:
+  initial_curriculum: C0
+  tie_break: lowest_action_id
+  epsilon_random: 0.0
+  sampling: per_team
+  promotion_score: 0.55
+  minimum_stage_decisions: 163840
+human:
+  demonstrations_enabled: false
+  online_ppo_enabled: false
+  require_training_consent: true
+  bc_learning_rate: 0.0001
+  bc_batch_size: 256
+  bc_max_epochs: 20
+  bc_early_stopping_patience: 4
+  optional_mixed_bc_coefficient: 0.0
+evaluation:
+  hands_per_major_opponent: 10000
+  evaluate_every_updates: 10
+  fixed_seed_file: null
+  benchmark_version: benchmark_v1
+  weights: {random: 1.0, greedy: 1.0, suit: 1.0, blocking: 1.0, partner: 1.0}
+  promotion_margin: 0.01
+  maximum_regression: 0.02
+logging:
+  output_dir: runs
+  checkpoints_dir: checkpoints
+  save_every_updates: 10

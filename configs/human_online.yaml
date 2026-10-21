@@ -1,0 +1,4 @@
+human:
+  online_ppo_enabled: true
+ppo:
+  max_updates: 1

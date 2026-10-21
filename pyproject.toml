@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "domino-rl"
+version = "0.1.0"
+description = "Visible-information partnership dominoes and masked PPO"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26,<3", "torch>=2.6,<3", "PyYAML>=6,<7"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+include = ["domino*", "agents*", "rl*", "infra*", "evaluation*", "human*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["stress: explicit long-running qualification gates"]
+addopts = "-m 'not stress'"
