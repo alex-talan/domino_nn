@@ -4,8 +4,11 @@ from pathlib import Path
 
 import yaml
 
+from agents.policy_network import MODEL_CONFIG
 from domino.observation import OBS_SIZE, OBS_VERSION
 from domino.rules import ACTION_SIZE, ACTION_VERSION, RULESET_VERSION
+
+LR_SCHEDULES = ("constant", "linear")
 
 
 @dataclass(frozen=True)
@@ -23,15 +26,24 @@ class PPOConfig:
     max_updates: int = 1000
     normalize_advantages: bool = True
     target_kl: float | None = 0.02
+    lr_schedule: str = "constant"
+    lr_end_factor: float = 1.0
+    lr_decay_updates: int = 1000
 
     def __post_init__(self) -> None:
         import math
 
         for field in fields(self):
             value = getattr(self, field.name)
+            if isinstance(value, str):
+                continue
             if value is not None and not math.isfinite(value):
                 raise ValueError(f"Nonfinite PPO parameter: {field.name}")
-        for key in ("epochs_per_update", "minibatch_size", "rollout_learner_decisions", "max_updates"):
+        if self.lr_schedule not in LR_SCHEDULES:
+            raise ValueError(f"lr_schedule must be one of {LR_SCHEDULES}")
+        if isinstance(self.lr_end_factor, bool) or not 0 <= self.lr_end_factor <= 1:
+            raise ValueError("lr_end_factor must be in [0,1]")
+        for key in ("epochs_per_update", "minibatch_size", "rollout_learner_decisions", "max_updates", "lr_decay_updates"):
             value = getattr(self, key)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{key} must be a positive integer")
@@ -80,7 +92,7 @@ def validate_config(config: dict) -> None:
             "observation_version": OBS_VERSION, "observation_size": OBS_SIZE,
             "action_version": ACTION_VERSION, "action_size": ACTION_SIZE,
         },
-        "model": {"type": "mlp_actor_critic", "hidden_size": 256, "recurrent": False},
+        "model": MODEL_CONFIG,
     }
     for section, values in expected.items():
         for key, value in values.items():

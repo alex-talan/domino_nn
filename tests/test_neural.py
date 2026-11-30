@@ -14,7 +14,7 @@ from infra.checkpoints import (
 from infra.config import PPOConfig, load_config
 from infra.seeds import seed_all
 from rl.gae import gae_for_complete_player_trajectory
-from rl.masked_ppo import update_ppo
+from rl.masked_ppo import build_lr_scheduler, update_ppo
 from rl.rollout import collect_batch
 
 
@@ -106,6 +106,49 @@ def test_rollout_arrays_are_immutable_and_zero_step_still_expires_batch() -> Non
     batch.consumed = False
     with pytest.raises(ValueError):
         update_ppo(model, optimizer, batch, PPOConfig(epochs_per_update=1))
+
+
+def test_ppo_consistency_check_runs_in_eval_mode() -> None:
+    model = DominoActorCritic()
+    # A parameter-free dropout keeps the state-dict/hash unchanged but makes train() stochastic.
+    model.encoder.append(torch.nn.Dropout(0.5))
+    batch = collect_batch(model, schedule, np.random.default_rng(5), 16)
+    model.train()
+    metrics = update_ppo(model, torch.optim.Adam(model.parameters()), batch, PPOConfig(epochs_per_update=1))
+    assert np.isfinite(metrics["loss"])
+    assert not model.training
+
+
+def test_compiled_model_checkpoints_like_plain_model(tmp_path) -> None:
+    model = DominoActorCritic()
+    compiled = torch.compile(model)
+    assert policy_version(compiled) == policy_version(model)
+    path = tmp_path / "compiled.pt"
+    optimizer = torch.optim.Adam(compiled.parameters())
+    save_checkpoint(path, compiled, optimizer, load_config("configs/smoke.yaml"), 0, 0, {}, {})
+    loaded = load_checkpoint(path)
+    assert not any(key.startswith("_orig_mod.") for key in loaded["model_state_dict"])
+    assert loaded["policy_version"] == policy_version(model)
+
+
+def test_lr_schedule() -> None:
+    model = DominoActorCritic()
+    optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
+    constant = build_lr_scheduler(optimizer, PPOConfig(lr_decay_updates=4))
+    for _ in range(4):
+        optimizer.step()
+        constant.step()
+        assert optimizer.param_groups[0]["lr"] == 3e-4
+    optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
+    linear = build_lr_scheduler(optimizer, PPOConfig(lr_decay_updates=4, lr_schedule="linear", lr_end_factor=.25))
+    for _ in range(6):
+        optimizer.step()
+        linear.step()
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(3e-4 * .25)
+    with pytest.raises(ValueError):
+        PPOConfig(lr_schedule="cosine")
+    with pytest.raises(ValueError):
+        PPOConfig(lr_end_factor=1.5)
 
 
 def test_checkpoint_export_and_restart(tmp_path) -> None:

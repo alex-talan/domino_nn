@@ -66,12 +66,17 @@ def test_train_resume_and_self_play(tmp_path) -> None:
     assert modes == {"current", "scripted", "archive"}
 
 
-@pytest.mark.parametrize("mode", ["scripted", "self_play"])
-def test_exact_trainer_restart(tmp_path, mode: str) -> None:
+@pytest.mark.parametrize(("mode", "lr_schedule"), [
+    ("scripted", "constant"), ("self_play", "constant"), ("scripted", "linear"),
+])
+def test_exact_trainer_restart(tmp_path, mode: str, lr_schedule: str) -> None:
     config = load_config("configs/smoke.yaml")
     config["logging"]["output_dir"] = str(tmp_path / "runs")
     config["logging"]["checkpoints_dir"] = str(tmp_path / "checkpoints")
     config["training"]["mode"] = mode
+    config["ppo"]["lr_schedule"] = lr_schedule
+    config["ppo"]["lr_end_factor"] = .5
+    config["ppo"]["lr_decay_updates"] = 2
     config["ppo"]["rollout_learner_decisions"] = 16
     config["ppo"]["epochs_per_update"] = 1
     config["evaluation"]["hands_per_major_opponent"] = 2

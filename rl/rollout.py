@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from agents.base import DominoAgent
-from agents.policy_network import DominoActorCritic
+from agents.policy_network import DominoActorCritic, unwrap_model
 from domino.env_adapter import DominoTurnEnv
 from infra.checkpoints import policy_version
 from rl.buffer import RolloutBatch
@@ -21,10 +21,10 @@ def collect_batch(
 ) -> RolloutBatch:
     if min_learner_decisions < 1:
         raise ValueError("Need at least one learner decision")
-    frozen = deepcopy(model).eval()
+    frozen = deepcopy(unwrap_model(model)).eval()
     version = policy_version(frozen)
     device = next(frozen.parameters()).device
-    batch = RolloutBatch([], version, update_index=model.rollout_update_index)
+    batch = RolloutBatch([], version, update_index=frozen.rollout_update_index)
     while len(batch) < min_learner_decisions:
         episode = episode_offset + len(batch.episodes)
         controllers, metadata = schedule(episode)

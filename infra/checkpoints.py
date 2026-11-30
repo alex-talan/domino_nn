@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from agents.policy_network import MODEL_ARCHITECTURE, DominoActorCritic
+from agents.policy_network import MODEL_ARCHITECTURE, DominoActorCritic, unwrap_model
 from domino.observation import OBS_VERSION
 from domino.rules import ACTION_VERSION, RULESET_VERSION
 from infra.telemetry import source_revision
@@ -20,7 +20,7 @@ VERSIONS = {
 
 def policy_version(model: DominoActorCritic) -> str:
     digest = hashlib.sha256()
-    for name, tensor in model.state_dict().items():
+    for name, tensor in unwrap_model(model).state_dict().items():
         digest.update(name.encode())
         digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
     return digest.hexdigest()
@@ -66,6 +66,8 @@ def save_checkpoint(
     config: dict, update: int, total_decisions: int, benchmark: dict,
     trainer_state: dict,
 ) -> None:
+    # Save the uncompiled module so keys never carry torch.compile's "_orig_mod." prefix.
+    model = unwrap_model(model)
     atomic_save({
         **VERSIONS, "artifact_type": "training", "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(), "resolved_config": config,

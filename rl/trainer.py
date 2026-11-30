@@ -1,5 +1,6 @@
 import time
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ from infra.checkpoints import load_checkpoint, restore_rng, save_checkpoint
 from infra.config import PPOConfig, validate_config
 from infra.seeds import resolve_device, seed_all
 from infra.telemetry import log_metrics, provenance, write_json
-from rl.masked_ppo import update_ppo
+from rl.masked_ppo import build_lr_scheduler, update_ppo
 from rl.rollout import collect_batch
 from rl.self_play import OpponentSchedule
 
@@ -35,6 +36,8 @@ def train(
     device = resolve_device(config["project"]["device"])
     model = DominoActorCritic().to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config["ppo"]["learning_rate"])
+    ppo_config = PPOConfig(**config["ppo"])
+    lr_scheduler = build_lr_scheduler(optimizer, ppo_config)
     rng = np.random.default_rng(config["project"]["seed"])
     schedule = OpponentSchedule(config, rng, config["scripted"]["initial_curriculum"])
     directory = Path(config["logging"]["checkpoints_dir"]) / run_name
@@ -56,12 +59,18 @@ def train(
             for key in ("project", "rules", "encoding", "model", "training", "self_play", "scripted", "evaluation"):
                 if previous[key] != config[key]:
                     raise ValueError(f"Resume changes incompatible setting: {key}")
-            old_ppo = {k: v for k, v in previous["ppo"].items() if k != "max_updates"}
+            # Checkpoints written before a PPO key existed resume with that key's default.
+            previous_ppo = {**asdict(PPOConfig()), **previous["ppo"]}
+            old_ppo = {k: v for k, v in previous_ppo.items() if k != "max_updates"}
             if old_ppo != {k: v for k, v in config["ppo"].items() if k != "max_updates"}:
                 raise ValueError("Resume may only change PPO max_updates")
             optimizer.load_state_dict(loaded["optimizer_state_dict"])
             update, decisions = loaded["global_update"], loaded["total_learner_decisions"]
             state = loaded["trainer_state"]
+            if "lr_scheduler" in state:
+                lr_scheduler.load_state_dict(state["lr_scheduler"])
+            elif ppo_config.lr_schedule != "constant":
+                raise ValueError("Resume of a scheduled run requires saved lr_scheduler state")
             rng.bit_generator.state = state["generator"]
             episode_offset = state["episode_offset"]
             schedule.stage, stage_start = state["stage"], state["stage_start"]
@@ -72,13 +81,12 @@ def train(
             restore_rng(loaded["rng_states"])
     write_json(run_dir / "config.json", config)
     write_json(run_dir / "provenance.json", {**provenance(), "device": str(device)})
-    ppo_config = PPOConfig(**config["ppo"])
 
     def state() -> dict:
         return {
             "generator": rng.bit_generator.state, "episode_offset": episode_offset,
             "stage": schedule.stage, "stage_start": stage_start, "archive": schedule.archive,
-            "incumbent": incumbent,
+            "incumbent": incumbent, "lr_scheduler": lr_scheduler.state_dict(),
         }
 
     def save(path: Path, report: dict) -> None:
@@ -115,6 +123,7 @@ def train(
         decisions += len(batch)
         collection_time = time.perf_counter() - start
         metrics = update_ppo(model, optimizer, batch, ppo_config)
+        lr_scheduler.step()
         if update % config["evaluation"]["evaluate_every_updates"] == 0 or update == ppo_config.max_updates:
             with torch.random.fork_rng():
                 reference = NeuralAgent.from_checkpoint(directory / "best.pt")

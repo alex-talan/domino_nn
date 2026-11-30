@@ -1202,6 +1202,9 @@ ppo:
   max_updates: 1000
   normalize_advantages: true
   target_kl: 0.02
+  lr_schedule: "constant"       # constant | linear
+  lr_end_factor: 1.0            # linear: final lr = learning_rate * lr_end_factor, in [0, 1]
+  lr_decay_updates: 1000        # linear: PPO updates to reach the final lr (independent of max_updates)
 
 self_play:
   current_vs_current_probability: 0.50
@@ -1237,6 +1240,8 @@ logging:
   save_every_updates: 10
   tensorboard: true
 ```
+
+**Learning-rate schedule.** The default `lr_schedule: "constant"` keeps the Adam learning rate fixed at `learning_rate` (the §10.1 baseline). `"linear"` decays it linearly, stepped once per PPO update, from `learning_rate` to `learning_rate * lr_end_factor` over `lr_decay_updates` updates, and holds it constant afterwards. The decay horizon is deliberately independent of `max_updates`, because resume may extend `max_updates` without changing the schedule. The scheduler state is part of the checkpoint trainer state (§15.3) and must be restored on resume. A checkpoint without saved scheduler state may resume only under `"constant"`, which is the default for configurations that predate these keys.
 
 Individual experiment configs should override the base file explicitly, and the **fully resolved configuration** must be saved with every run. Configuration validation must reject incompatible ruleset, model observation size, or action schema.
 
@@ -1301,6 +1306,7 @@ checkpoint = {
     "rng_states": collected_rng_states,
     "source_revision": source_revision,
     "benchmark_summary": latest_benchmark_summary,
+    "trainer_state": trainer_state,  # resume state, incl. "lr_scheduler" state_dict
 }
 ```
 

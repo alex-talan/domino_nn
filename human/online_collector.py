@@ -5,7 +5,7 @@ from collections.abc import Callable
 import numpy as np
 import torch
 
-from agents.policy_network import DominoActorCritic
+from agents.policy_network import DominoActorCritic, unwrap_model
 from agents.random_agent import RandomLegalAgent
 from human.cli_player import request_action
 from human.protocol import ActionRequest
@@ -22,9 +22,9 @@ def collect_online_batch(
 ) -> RolloutBatch:
     if min_decisions < 1:
         raise ValueError("Need a positive decision target")
-    frozen = deepcopy(model).eval()
+    frozen = deepcopy(unwrap_model(model)).eval()
     version = policy_version(frozen)
-    batch = RolloutBatch([], version, update_index=model.rollout_update_index)
+    batch = RolloutBatch([], version, update_index=frozen.rollout_update_index)
     device = next(frozen.parameters()).device
     while len(batch) < min_decisions:
         session = HumanSession(
@@ -72,6 +72,6 @@ def collect_online_batch(
             "rewards": rewards, "plies": len(session.engine.state.history),
             "reason": session.engine.state.terminal_reason,
         })
-    if policy_version(model) != version or model.rollout_update_index != batch.update_index:
+    if policy_version(model) != version or unwrap_model(model).rollout_update_index != batch.update_index:
         raise ValueError("Learner changed during human collection; discard PPO samples")
     return batch

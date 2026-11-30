@@ -9,7 +9,7 @@ from human.online_collector import collect_online_batch
 from infra.checkpoints import save_checkpoint
 from infra.config import PPOConfig, load_config
 from infra.seeds import resolve_device, seed_all
-from rl.masked_ppo import update_ppo
+from rl.masked_ppo import build_lr_scheduler, update_ppo
 
 
 if __name__ == "__main__":
@@ -32,6 +32,8 @@ if __name__ == "__main__":
         args.checkpoint, resolve_device(config["project"]["device"])
     ).model
     optimizer = torch.optim.Adam(model.parameters(), lr=config["ppo"]["learning_rate"])
+    ppo_config = PPOConfig(**config["ppo"])
+    lr_scheduler = build_lr_scheduler(optimizer, ppo_config)
     rng = np.random.default_rng(config["project"]["seed"])
     from infra.telemetry import log_metrics
     total_decisions = 0
@@ -40,11 +42,15 @@ if __name__ == "__main__":
             model, rng, config["ppo"]["rollout_learner_decisions"],
             human_seat=args.human_seat, consent=consent, log_dir=args.log_dir,
         )
-        metrics = update_ppo(model, optimizer, batch, PPOConfig(**config["ppo"]))
+        metrics = update_ppo(model, optimizer, batch, ppo_config)
+        lr_scheduler.step()
         total_decisions += len(batch)
         save_checkpoint(
             args.output, model, optimizer, config, update, total_decisions, {},
-            {"mode": "human_online", "generator": rng.bit_generator.state},
+            {
+                "mode": "human_online", "generator": rng.bit_generator.state,
+                "lr_scheduler": lr_scheduler.state_dict(),
+            },
         )
         log_metrics(args.output.with_suffix(".metrics.jsonl"), {"update": update, **metrics})
     print(args.output)

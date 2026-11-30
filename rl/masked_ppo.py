@@ -1,10 +1,20 @@
 import numpy as np
 import torch
 
-from agents.policy_network import DominoActorCritic
+from agents.policy_network import DominoActorCritic, unwrap_model
 from infra.checkpoints import policy_version
 from infra.config import PPOConfig
 from rl.buffer import RolloutBatch
+
+
+def build_lr_scheduler(
+    optimizer: torch.optim.Optimizer, config: PPOConfig,
+) -> torch.optim.lr_scheduler.LinearLR:
+    """One ``step()`` per PPO update; ``constant`` keeps the learning rate bit-identical."""
+    end = 1.0 if config.lr_schedule == "constant" else config.lr_end_factor
+    return torch.optim.lr_scheduler.LinearLR(
+        optimizer, start_factor=1.0, end_factor=end, total_iters=config.lr_decay_updates,
+    )
 
 
 def update_ppo(
@@ -14,8 +24,10 @@ def update_ppo(
     device = next(model.parameters()).device
     data = batch.tensors(
         policy_version(model), config.gamma_per_own_decision, config.gae_lambda, device,
-        model.rollout_update_index,
+        unwrap_model(model).rollout_update_index,
     )
+    # Rollouts use an eval-mode frozen copy, so the consistency check must also run in eval mode.
+    model.eval()
     with torch.no_grad():
         distribution, values = model(data["obs"], data["masks"])
         if not torch.allclose(distribution.log_prob(data["actions"]), data["old_log_probs"], atol=1e-5, rtol=1e-5):
@@ -62,6 +74,7 @@ def update_ppo(
             metric_weights.append(len(indices))
         if config.target_kl is not None and sum(k * n for k, n in epoch_kl) / len(batch) > config.target_kl:
             break
+    model.eval()
     with torch.no_grad():
         _, predicted = model(data["obs"], data["masks"])
         variance = data["returns"].var(unbiased=False)
@@ -71,6 +84,7 @@ def update_ppo(
     result.update(
         explained_variance=explained, explained_variance_defined=float(variance >= 1e-12),
         optimizer_steps=float(len(metrics)), skipped_minibatches=0.0,
+        learning_rate=float(optimizer.param_groups[0]["lr"]),
     )
-    model.rollout_update_index += 1
+    unwrap_model(model).rollout_update_index += 1
     return result

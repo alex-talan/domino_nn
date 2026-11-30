@@ -36,6 +36,9 @@ ppo:
   max_updates: 1000
   normalize_advantages: true
   target_kl: 0.02
+  lr_schedule: constant      # constant | linear
+  lr_end_factor: 1.0         # linear: final lr = learning_rate * lr_end_factor
+  lr_decay_updates: 1000     # linear: PPO updates to reach the final lr (independent of max_updates)
 self_play:
   current_vs_current_probability: 0.50
   current_vs_archive_probability: 0.30

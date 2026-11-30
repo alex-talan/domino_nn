@@ -57,7 +57,7 @@ obs[104] -> Linear(104, 256) -> ReLU
   masked categorical               V(obs)
 ```
 
-**Identifier:** `MODEL_ARCHITECTURE = "mlp_actor_critic_104_256_256_57"`. This string is saved in every checkpoint and checked on load.
+**Identifier:** `MODEL_ARCHITECTURE = "mlp_actor_critic_104_256_256_57"`. This string is saved in every checkpoint and checked on load. It is *derived* from the single-source constants `MODEL_TYPE`, `HIDDEN_SIZE`, `OBS_SIZE` and `ACTION_SIZE`. The same constants also define `MODEL_CONFIG`, which `validate_config` requires for the `model:` section of the config.
 
 **Size:** 107,578 trainable parameters (very small; it trains comfortably on a CPU).
 
@@ -218,7 +218,7 @@ The action ID is turned back into a game move by the engine: tile `= id % 28` an
 |---|---|---|---|
 | Inference / play | [neural_agent.py](../agents/neural_agent.py) `NeuralAgent.select_action` | `eval()` + `torch.inference_mode()` | Validates the visible observation and mask, adds a batch dim of 1, returns an `int` action. |
 | PPO rollout | [rollout.py](../rl/rollout.py) `collect_batch` | `deepcopy(model).eval()` + `act()` | **Frozen** copy; stores `old_log_prob` and `old_value` for each learner decision. |
-| PPO update | [masked_ppo.py](../rl/masked_ppo.py) `update_ppo` | `train()` | Recomputes log-probs on the stored obs/mask and applies the clipped surrogate loss. |
+| PPO update | [masked_ppo.py](../rl/masked_ppo.py) `update_ppo` | `eval()` → `train()` → `eval()` | The consistency check (stored `old_log_prob`/`old_value` vs. the current model) runs in `eval()`, matching the frozen rollout copy. The optimization epochs run in `train()`. The final explained-variance pass runs in `eval()`, and the model is **left in `eval()` mode**. |
 | Behavior cloning | [behavior_cloning.py](../human/behavior_cloning.py) `train_bc` | `train()` | Critic parameters frozen (`requires_grad_(False)`); actor + encoder trained by NLL. |
 | Export | [checkpoints.py](../infra/checkpoints.py) `export_policy` | — | Saves a stripped `"inference"` artifact (weights + version tags). |
 
@@ -239,6 +239,16 @@ loss         = policy_loss + 0.5·value_loss - 0.01·entropy
 ```
 
 Then `Adam(lr=3e-4)`, gradient-norm clipping at `0.5`, 4 epochs, and minibatches of 256. Advantages come from **per-seat GAE** ([gae.py](../rl/gae.py), γ=0.99, λ=0.95) and are standardized over the whole update batch. Hyperparameters are in [base.yaml](../configs/base.yaml) under `ppo:`.
+
+**Learning-rate schedule.** `build_lr_scheduler` in [masked_ppo.py](../rl/masked_ppo.py) creates a `LinearLR` scheduler, and the trainer steps it **once per PPO update**. The keys and their resume rules are part of spec §15.1. The `ppo:` config keys are:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `lr_schedule` | `constant` | `constant` keeps the learning rate bit-identical to `learning_rate`. `linear` decays it linearly. |
+| `lr_end_factor` | `1.0` | With `linear`: the final lr is `learning_rate × lr_end_factor`, in `[0, 1]`. |
+| `lr_decay_updates` | `1000` | With `linear`: the number of PPO updates needed to reach the final lr; after that the lr stays constant. This is deliberately independent of `max_updates`, so that extending a run with `--resume` does not change the decay. |
+
+The scheduler state is saved in `trainer_state["lr_scheduler"]` of every training checkpoint ([trainer.py](../rl/trainer.py) and [collect_human.py](../scripts/collect_human.py)), and restored on `--resume`. The current lr is logged as `ppo/learning_rate`. Checkpoints written before these keys existed resume with the defaults (`constant`). Resuming such a checkpoint with a `linear` schedule is rejected.
 
 In plain words:
 
@@ -278,12 +288,20 @@ The training loops also raise on non-finite losses, gradients, or parameters aft
 
 ## 10. Modification cookbook
 
-> ⚠️ **Read first.** V1 *fixes* the architecture (`104 → 256 → 256`, heads `57` and `1`). It is enforced in four places:
+> ⚠️ **Read first.** V1 *fixes* the architecture (`104 → 256 → 256`, heads `57` and `1`), as required by spec §9. All checks derive from **one place**, the constants at the top of [policy_network.py](../agents/policy_network.py):
 >
-> 1. `DominoActorCritic.__init__` raises if `hidden_size != 256` ([policy_network.py](../agents/policy_network.py)).
-> 2. `validate_config` requires `model: {type: mlp_actor_critic, hidden_size: 256, recurrent: false}` ([config.py](../infra/config.py)).
-> 3. `MODEL_ARCHITECTURE` is checked on every checkpoint load ([checkpoints.py](../infra/checkpoints.py)).
-> 4. `tests/test_training.py` asserts that `hidden_size: 32` is rejected ([test_training.py](../tests/test_training.py)).
+> ```python
+> MODEL_TYPE = "mlp_actor_critic"
+> HIDDEN_SIZE = 256
+> MODEL_CONFIG = {"type": MODEL_TYPE, "hidden_size": HIDDEN_SIZE, "recurrent": False}
+> MODEL_ARCHITECTURE = f"{MODEL_TYPE}_{OBS_SIZE}_{HIDDEN_SIZE}_{HIDDEN_SIZE}_{ACTION_SIZE}"
+> ```
+>
+> - `DominoActorCritic.__init__` rejects any `hidden_size != HIDDEN_SIZE`.
+> - `validate_config` ([config.py](../infra/config.py)) requires `config["model"] == MODEL_CONFIG`.
+> - `MODEL_ARCHITECTURE` is checked on every checkpoint load ([checkpoints.py](../infra/checkpoints.py)).
+> - `OBS_SIZE` / `ACTION_SIZE` come from [observation.py](../domino/observation.py) / [rules.py](../domino/rules.py). Layer shapes and `forward()` checks use them, so there are no literal `104`/`57` values in the model.
+> - [test_training.py](../tests/test_training.py) asserts that `hidden_size: 32` is rejected. Update it if you deliberately change the architecture.
 >
 > Every recipe below that changes shapes or layers is therefore a **new versioned architecture** (e.g. `mlp_actor_critic_v2_…`), not a silent edit of V1. Propose the specification change separately (see `CLAUDE.md` §1). Old checkpoints will not load into the new model.
 >
@@ -301,28 +319,21 @@ The training loops also raise on non-finite losses, gradients, or parameters aft
 
 *Goal:* more capacity, so it can learn subtler patterns.
 
-- **Change:** remove the `hidden_size != 256` guard, and use `hidden_size` everywhere instead of the literal `256`:
-  ```python
-  self.encoder = nn.Sequential(
-      nn.Linear(104, hidden_size), nn.ReLU(),
-      nn.Linear(hidden_size, hidden_size), nn.ReLU(),
-  )
-  self.actor = nn.Linear(hidden_size, 57)
-  self.critic = nn.Linear(hidden_size, 1)
-  ```
-- **Also:** pass `config["model"]["hidden_size"]` at every construction site, relax `validate_config`, update `MODEL_ARCHITECTURE` (e.g. `mlp_actor_critic_104_512_512_57`), and update the test that expects `32` to be rejected.
+- **Simplest change (a new fixed width):** set `HIDDEN_SIZE = 512` in [policy_network.py](../agents/policy_network.py). The layers, `MODEL_CONFIG` and `MODEL_ARCHITECTURE` (→ `mlp_actor_critic_104_512_512_57`) all follow automatically. Then set `model.hidden_size: 512` in [base.yaml](../configs/base.yaml).
+- **Configurable width:** remove the `hidden_size != HIDDEN_SIZE` guard and pass `config["model"]["hidden_size"]` at every construction site. Relax the `model` check in `validate_config`, and include the width in the saved architecture string so loaders can rebuild the right shape.
+- Either way, update the test that expects `32` to be rejected.
 - **Tip:** a game this small rarely needs more than 512. Check `explained_variance` and benchmark win rates before going bigger.
 
 ### 10.2 Make the network deeper (add hidden layers)
 
 *Goal:* more levels of abstraction.
 
-- **Change:** extend `self.encoder`:
+- **Change:** extend `self.encoder`, and rename `MODEL_TYPE` (e.g. `mlp3_actor_critic`, together with `model.type` in [base.yaml](../configs/base.yaml)) so the derived `MODEL_ARCHITECTURE` string changes and old checkpoints are rejected clearly:
   ```python
   self.encoder = nn.Sequential(
-      nn.Linear(104, 256), nn.ReLU(),
-      nn.Linear(256, 256), nn.ReLU(),
-      nn.Linear(256, 256), nn.ReLU(),   # new layer
+      nn.Linear(OBS_SIZE, hidden_size), nn.ReLU(),
+      nn.Linear(hidden_size, hidden_size), nn.ReLU(),
+      nn.Linear(hidden_size, hidden_size), nn.ReLU(),   # new layer
   )
   ```
 - **Tip:** beyond about 3–4 layers, add residual connections and LayerNorm (see 10.3) for stable gradients. For example:
@@ -341,14 +352,14 @@ The training loops also raise on non-finite losses, gradients, or parameters aft
 *Goal:* steadier training and less sensitivity to the learning rate.
 
 - **Use `nn.LayerNorm`**, inserted after each `Linear` and before the `ReLU`.
-- **Avoid `nn.BatchNorm1d`.** Its behavior differs between `train()` and `eval()`, and it depends on the batch composition. This breaks the PPO consistency check in `update_ppo`, which recomputes log-probs and requires them to match the frozen rollout model within `1e-5`. It also fails on batch size 1 during play.
+- **Avoid `nn.BatchNorm1d`.** Its output in `train()` depends on the minibatch statistics, while rollouts use the `eval()` running statistics. As a result, the PPO ratio `π_new/π_old` is biased from the very first minibatch. The running-statistics buffers also change the policy hash on every forward pass in `train()`. (The consistency check in `update_ppo` itself runs in `eval()`, so it is not affected.)
 
 ### 10.4 Add regularization
 
 | Technique | Where to change | Notes |
 |---|---|---|
 | **Weight decay (L2)** | Replace `torch.optim.Adam(...)` with `torch.optim.AdamW(..., weight_decay=1e-4)` in [trainer.py](../rl/trainer.py), [behavior_cloning.py](../human/behavior_cloning.py) and [collect_human.py](../scripts/collect_human.py). Add `ppo.weight_decay` / `human.bc_weight_decay` to `base.yaml` (default `0.0`) and validate them in `PPOConfig` / `validate_config`. | The safest regularizer for PPO. Changes only the optimizer, not the architecture or checkpoint shapes. Optionally exclude biases and LayerNorm parameters via parameter groups. |
-| **Dropout** | `nn.Dropout(p)` after a `ReLU` in the encoder. | ⚠️ **Not recommended for PPO.** Rollouts run in `eval()` (no dropout) but updates run in `train()` (dropout active), so `ratio = π_new/π_old` is biased even before any learning. Also, `update_ppo` checks old log-probs *without* switching to `eval()` first, and the model stays in `train()` mode after the first update, so that check would start failing. If you need it, use it for **BC only**, and call `model.eval()` before the consistency check in `update_ppo`. |
+| **Dropout** | `nn.Dropout(p)` after a `ReLU` in the encoder. | ⚠️ **Not recommended for PPO.** It no longer *crashes*: `update_ppo` runs its consistency check in `eval()`, and this is covered by `test_ppo_consistency_check_runs_in_eval_mode`. However, rollouts still run in `eval()` (no dropout) while the optimization epochs run in `train()` (dropout active), so `ratio = π_new/π_old` is noisy and biased even before any learning. Prefer weight decay. Dropout is reasonable for **BC only**. |
 | **Entropy bonus** | `ppo.entropy_coef` in the YAML config. | Already present (`0.01`). Raise it to keep exploring longer; lower it for sharper play. |
 | **Label smoothing (BC)** | In `behavior_cloning_loss`, mix the NLL with a uniform term over **legal** actions only: `loss = (1-ε)·NLL - ε·mean_legal(log π)`. | Helps when human data is noisy. Never put probability mass on illegal actions. |
 | **Gradient clipping** | `ppo.max_grad_norm` (PPO); hard-coded `.5` in BC. | Already present. |
@@ -392,7 +403,7 @@ Add a key such as `model.init: default | orthogonal` to `base.yaml` and `validat
 
 1. Edit `encode_observation` and `OBS_SIZE` in [observation.py](../domino/observation.py). Append the new features **at the end** so the existing index ranges stay readable.
 2. **Keep every value in `[0, 1]`**, e.g. divide counts by their maximum. Both `forward()` and `validate_visible()` reject anything else.
-3. Bump `OBS_VERSION` (e.g. `obs112_v2`), change `Linear(104, …)` and the `104` checks in `forward()`, and bump `MODEL_ARCHITECTURE`.
+3. Bump `OBS_VERSION` (e.g. `obs112_v2`) and update `OBS_SIZE`. The model's first `Linear`, its `forward()` shape check and `MODEL_ARCHITECTURE` all derive from `OBS_SIZE`, so they follow automatically.
 4. Update `encoding.observation_size` / `observation_version` in [base.yaml](../configs/base.yaml) and the expectations in `validate_config`.
 5. Human BC datasets store the 104-vector. Old datasets become incompatible, so re-encode them from replays or keep them on the old version.
 6. **Privacy rule:** every new feature must be derivable from public information plus the player's own hand (spec §6.3). Never encode opponents' tiles.
@@ -425,17 +436,31 @@ Spec §18.2: predict, for each opponent and each unseen tile, the probability th
 
 ### 10.12 Learning-rate schedule
 
-To anneal the learning rate, create e.g. `torch.optim.lr_scheduler.LinearLR` or `CosineAnnealingLR` after the optimizer in [trainer.py](../rl/trainer.py), and call `scheduler.step()` once per PPO update. **Save and restore `scheduler.state_dict()`** in the checkpoint's `trainer_state`, otherwise `--resume` silently restarts the schedule. The resume code also compares the PPO config for equality, so add the new key to `base.yaml`.
+A linear decay is **already built in** (see [§7](#7-how-the-network-learns)). To enable it:
+
+```yaml
+ppo:
+  lr_schedule: linear
+  lr_end_factor: 0.1       # final lr = 3e-4 * 0.1
+  lr_decay_updates: 500    # reach it after 500 PPO updates
+```
+
+To add another shape (e.g. cosine):
+
+1. Add the name to `LR_SCHEDULES` in [config.py](../infra/config.py), plus any new keys to `PPOConfig` and [base.yaml](../configs/base.yaml).
+2. Return the new scheduler from `build_lr_scheduler` in [masked_ppo.py](../rl/masked_ppo.py). Keep `constant` bit-identical to a fixed lr.
+
+Saving and restoring the state, stepping once per update and logging are already handled by the callers. Any new hyperparameter should be independent of `max_updates`: resume is allowed to change `max_updates`, and that must not alter the schedule.
 
 ### 10.13 Speed: `torch.compile` / GPU / mixed precision
 
-- **`torch.compile(model, mode="reduce-overhead")`** can help for large batches. Compile *after* loading weights, and save `model.state_dict()` of the **uncompiled** module (compiled modules prefix keys with `_orig_mod.`, which breaks `strict=True` loading).
+- **`torch.compile(model, mode="reduce-overhead")`** can help for large batches. Compile *after* loading weights. Compiled wrappers prefix their `state_dict()` keys with `_orig_mod.`. The code handles this through `unwrap_model()` ([policy_network.py](../agents/policy_network.py)): `save_checkpoint`, `policy_version`, the rollout/online collectors and `update_ppo` all operate on the underlying module. Checkpoints and policy hashes are therefore identical whether or not the model was compiled (covered by `test_compiled_model_checkpoints_like_plain_model`). If you add new code that reads `state_dict()` or `rollout_update_index`, route it through `unwrap_model()` too.
 - **GPU:** set `project.device: cuda` (or `auto`). At this model size, CPU is often just as fast, because game simulation dominates the run time.
 - **Mixed precision (bf16):** the `finfo(dtype).min` masking already adapts to the dtype. However, the PPO consistency check uses `atol=1e-5`, which bf16 will not meet. Keep the rollout and update in the same precision, or loosen that check deliberately.
 
 ### 10.14 Different action space
 
-Changing `57` (e.g. adding draw actions for a different ruleset) is a new `ACTION_VERSION` and `RULESET_VERSION`. Change the rules mask, the actor head size, the `57` checks in `forward()` and `validate_visible()`, the config, and all scripted agents. Treat it as a new game variant (spec §18.4), not an architecture tweak.
+Changing `57` (e.g. adding draw actions for a different ruleset) is a new `ACTION_VERSION` and `RULESET_VERSION`. Change the rules mask and `ACTION_SIZE` (the actor head and `forward()` checks derive from it). Also update the `57` check in `validate_visible()`, the config, and all scripted agents. Treat it as a new game variant (spec §18.4), not an architecture tweak.
 
 ---
 
@@ -456,17 +481,17 @@ Changing `57` (e.g. adding draw actions for a different ruleset) is a new `ACTIO
 
 | What | Where |
 |---|---|
-| Network definition | [policy_network.py](../agents/policy_network.py): `DominoActorCritic`, `MODEL_ARCHITECTURE` |
+| Network definition | [policy_network.py](../agents/policy_network.py): `DominoActorCritic`, `MODEL_ARCHITECTURE`, `MODEL_CONFIG`, `HIDDEN_SIZE`, `unwrap_model` |
 | Observation encoder and validation | [observation.py](../domino/observation.py): `encode_observation`, `validate_visible`, `OBS_SIZE`, `OBS_VERSION` |
 | Tile catalog | [tiles.py](../domino/tiles.py): `TILES`, `tile_id` |
 | Legal-action mask | [rules.py](../domino/rules.py) |
 | Inference agent | [neural_agent.py](../agents/neural_agent.py): `NeuralAgent` |
 | Rollout collection | [rollout.py](../rl/rollout.py): `collect_batch` |
 | GAE | [gae.py](../rl/gae.py) |
-| PPO update | [masked_ppo.py](../rl/masked_ppo.py): `update_ppo` |
+| PPO update and LR schedule | [masked_ppo.py](../rl/masked_ppo.py): `update_ppo`, `build_lr_scheduler` |
 | PPO trainer and optimizer | [trainer.py](../rl/trainer.py): `train` |
 | Behavior cloning | [behavior_cloning.py](../human/behavior_cloning.py): `train_bc`, `behavior_cloning_loss` |
 | Checkpoints and export | [checkpoints.py](../infra/checkpoints.py): `save_checkpoint`, `load_checkpoint`, `export_policy` |
 | Config validation | [config.py](../infra/config.py): `PPOConfig`, `validate_config` |
 | Hyperparameters | [base.yaml](../configs/base.yaml) |
-| Normative spec | [dominoRL_technical_specification.md](specs/dominoRL_technical_specification.md) §4, §6, §9, §10, §13, §18 |
+| Normative spec | [dominoRL_technical_specification.md](specs/dominoRL_technical_specification.md) §4, §6, §9, §10, §13, §15.1 (config, incl. LR schedule), §18 |
