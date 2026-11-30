@@ -495,3 +495,100 @@ Changing `57` (e.g. adding draw actions for a different ruleset) is a new `ACTIO
 | Config validation | [config.py](../infra/config.py): `PPOConfig`, `validate_config` |
 | Hyperparameters | [base.yaml](../configs/base.yaml) |
 | Normative spec | [dominoRL_technical_specification.md](specs/dominoRL_technical_specification.md) §4, §6, §9, §10, §13, §15.1 (config, incl. LR schedule), §18 |
+
+### 12.1 Other source files
+
+These files are not part of the network itself, but they produce its inputs, consume its outputs, or drive its training and evaluation. The **Role for the NN** column says why you might open the file when working on the model.
+
+#### `domino/` — game engine (pure Python/NumPy, no PyTorch)
+
+| File | What it does | Role for the NN |
+|---|---|---|
+| [engine.py](../domino/engine.py) | `DominoEngine` is the single authoritative rules engine. It handles dealing (`reset(seed)`), `legal_actions`, `observe`, an atomic `step` (illegal actions raise without mutating state), team pip totals, `result` and `assert_invariants`. | Source of every observation and mask the model sees. `observe()` calls `encode_observation` and the legal-mask builder. |
+| [types.py](../domino/types.py) | Data classes: `GameState` (all hands, endpoints, played set, `void_suits`, history, terminal info), `PublicEvent` (one public move), `PlayerObservation` (`observation` + `action_mask`), `HandResult`. | `void_suits` feeds observation slots `[76:104)`. `history` (a list of `PublicEvent`) is the input you would use for a recurrent encoder ([§10.9](#109-give-the-model-memory-of-the-move-history-gru--lstm)). |
+| [rewards.py](../domino/rewards.py) | `terminal_rewards(winner_team)` returns `+1/-1/0` per seat. | Defines the critic's target scale (values roughly in `[-1, 1]`, see [§10.8](#108-bound-the-value-output-tanh)). |
+| [replay.py](../domino/replay.py) | `replay(seed, actions)` deterministically rebuilds a hand from its seed and action list. | Used to check human logs and engine qualification. Lets you reconstruct the exact pre-action observation for any logged decision. |
+| [env_adapter.py](../domino/env_adapter.py) | `DominoTurnEnv`: a turn-based wrapper (`reset`, `current_player`, `observe`, `step` → `StepResult`, `terminal_rewards`). | The environment interface used by rollout collection. |
+
+#### `agents/` — controllers that play a seat
+
+All agents implement the same interface: `select_action(observation, action_mask, *, deterministic=False) -> int`. They see **only** the visible observation and the mask.
+
+| File | What it does | Role for the NN |
+|---|---|---|
+| [base.py](../agents/base.py) | `DominoAgent` protocol (the shared interface above). | `NeuralAgent` implements the same protocol, so neural and scripted players are interchangeable. |
+| [random_agent.py](../agents/random_agent.py) | `RandomLegalAgent`: picks uniformly among legal actions (lowest ID when deterministic). | Weakest baseline (curriculum stage C0). An untrained network should play roughly at this level. |
+| [greedy_agent.py](../agents/greedy_agent.py) | `GreedyPipAgent`: plays the legal tile with the most pips, with an optional `epsilon_random` exploration rate and lowest-action-ID tie-break. It also contains the shared `score()` logic for the three subclasses below. | Baseline opponent. `score()` is a readable example of a hand-written heuristic built from the same 104 features the network uses. |
+| [suit_control_agent.py](../agents/suit_control_agent.py) | `SuitControlAgent` (`strategy = "suit"`): prefers moves that leave open ends matching many of its remaining tiles. | Baseline opponent. |
+| [blocking_agent.py](../agents/blocking_agent.py) | `BlockingAgent` (`strategy = "blocking"`): prefers leaving both ends on pips the next opponent is known to lack. | Baseline opponent. Uses the pass evidence features (`obs[83:90]`). |
+| [partner_agent.py](../agents/partner_agent.py) | `PartnerAwareAgent` (`strategy = "partner"`): like suit control, but avoids leaving both ends on pips the partner is known to lack. | Baseline opponent. Uses the partner's pass evidence (`obs[90:97]`). |
+
+#### `rl/` — reinforcement-learning plumbing
+
+| File | What it does | Role for the NN |
+|---|---|---|
+| [transitions.py](../rl/transitions.py) | `Transition`: one immutable learner decision (`episode_id`, `player`, `policy_version`, `obs`, `mask`, `action`, `old_log_prob`, `old_value`, `reward`, `done`). Arrays are copied and made read-only. | The exact training sample format produced by `act()` during rollouts. |
+| [buffer.py](../rl/buffer.py) | `RolloutBatch`: holds per-(episode, seat) trajectories. `tensors()` validates them (single policy version, not consumed, not stale, no duplicate or mixed seats, valid masks), runs GAE per trajectory, and returns flat tensors. | Turns rollouts into the `[N,104]` / `[N,57]` / `[N]` tensors that `update_ppo` consumes. It is the main guard against off-policy or corrupted samples. |
+| [curriculum.py](../rl/curriculum.py) | `AGENT_TYPES` (the five scripted agents) and `CURRICULA` C0–C4 (sampling weights over them). `scripted_opponent(stage, rng)` draws one. | Controls how hard the opponents are while the network learns. |
+| [self_play.py](../rl/self_play.py) | `OpponentSchedule`: for each hand, chooses current-vs-current, current-vs-archive or current-vs-scripted (per `self_play:` probabilities), and which seats the learner controls. | Decides which seats produce learner samples. It loads archived checkpoints as frozen `NeuralAgent` opponents. |
+
+#### `evaluation/` — measuring strength
+
+| File | What it does | Role for the NN |
+|---|---|---|
+| [scenarios.py](../evaluation/scenarios.py) | `BENCHMARK_VERSION`, the fixed `BENCHMARK_SEEDS`, and `evaluation_seeds()` (optionally from a seed file). | Ensures every checkpoint is evaluated on the same deals. |
+| [tournament.py](../evaluation/tournament.py) | `paired_tournament` plays each seed twice with the teams swapped. `benchmark` runs the candidate (deterministically) against every baseline and an optional reference checkpoint. | Produces the evaluation reports used for checkpoint promotion. Also records policy entropy and legal-action counts. |
+| [metrics.py](../evaluation/metrics.py) | `summarize` computes win/draw/loss counts and rates, paired score, confidence intervals (Wilson and normal), block rate and pip differential. | How "is the new architecture better?" is quantified. |
+| [promotion.py](../evaluation/promotion.py) | `composite` (weighted score over opponents) and `should_promote` (requires the composite to improve by at least `promotion_margin`, with no per-opponent regression beyond `maximum_regression`, on the same frozen suite). | Decides whether a new checkpoint replaces `best.pt`. |
+
+#### `human/` — human play and data collection
+
+| File | What it does | Role for the NN |
+|---|---|---|
+| [protocol.py](../human/protocol.py) | `ActionRequest`: `match_id`, `seat`, `turn_sequence`, `token`, `action`. | Message format for human moves (prevents stale or replayed input). |
+| [session.py](../human/session.py) | `HumanSession`: one match with an authenticated human seat (secret token, lock, turn sequence). Consent is required before any logging. | Ensures the human sees only their own view and that logged pre-action observations are legitimate. |
+| [cli_player.py](../human/cli_player.py) | Terminal UI: `request_action` and `play_cli` (modes such as demonstrations and human-vs-neural). | Produces human demonstrations. Can load a checkpoint as the opponent or partner. |
+| [logger.py](../human/logger.py) | `HumanLogger` and `make_record`: write `decisions.jsonl` / `events.jsonl` with schema `human_decision_v1`, including the 104-vector, the 57-mask and the chosen action. | Creates the raw BC dataset. Changing the observation version makes old logs incompatible. |
+| [validate.py](../human/validate.py) | `validate_record` / `validate_directory`: check consent, versions, shapes, one-hot and binary features, tile conservation, and agreement between mask and action. Replay-check each decision, and quarantine bad sessions. | Gatekeeper ensuring BC trains only on correct, consented, reproducible samples. |
+| [dataset.py](../human/dataset.py) | `load_records` (verifies the manifest hash and excludes revoked matches) and `grouped_split` (train/validation/test split **by whole match**). | Feeds `train_bc` and prevents leakage between the splits. |
+| [online_collector.py](../human/online_collector.py) | `collect_online_batch`: live human-vs-neural hands where only the neural learner's sampled actions become PPO transitions. Rejects the batch if the policy changed mid-collection. | Optional online PPO with humans (spec §13.6). |
+
+#### `infra/` — shared utilities
+
+| File | What it does | Role for the NN |
+|---|---|---|
+| [seeds.py](../infra/seeds.py) | `seed_all(seed)` (Python, NumPy, torch) and `resolve_device("auto"/"cpu"/"cuda"/"mps")`. | Reproducibility and device placement for every training entry point. |
+| [telemetry.py](../infra/telemetry.py) | `source_revision` (git hash), `provenance` (versions, hardware), atomic `write_json`, and `log_metrics` (JSONL). | Writes `runs/<name>/metrics.jsonl`, where `ppo/*` losses, KL, entropy and `ppo/learning_rate` are logged. |
+
+#### `scripts/` — command-line entry points
+
+| File | What it does |
+|---|---|
+| [train.py](../scripts/train.py) | `--config`, `--run-name`, `--init-checkpoint` \| `--resume`, `--human-data`. Calls `rl.trainer.train` (scripted / self-play) or `human.behavior_cloning.train_bc` (`training.mode: human_bc`). |
+| [evaluate.py](../scripts/evaluate.py) | Runs the frozen benchmark for a checkpoint (`--checkpoint`, `--hands`, `--reference`, `--seed-file`, `--output`). |
+| [export_policy.py](../scripts/export_policy.py) | Writes the stripped inference artifact (`export_policy`). |
+| [collect_human.py](../scripts/collect_human.py) | Online PPO against a live human (requires `human.online_ppo_enabled: true`). |
+| [play_cli.py](../scripts/play_cli.py) | Starts a terminal game (`--mode human_demonstrations \| human_vs_neural \| mixed_human_partner \| human_tournament_eval`). |
+| [validate_logs.py](../scripts/validate_logs.py) | Validates raw human logs into a training-ready dataset (`validate_directory`). |
+| [delete_human_data.py](../scripts/delete_human_data.py) | Deletes one match's raw data and records its consent as revoked, so future dataset loads exclude it. |
+| [qualify_engine.py](../scripts/qualify_engine.py) | Acceptance gate G1: plays many random hands and checks legality, invariants and replayability (`runs/g1.json`). |
+
+#### `configs/` — experiment presets (merged over [base.yaml](../configs/base.yaml))
+
+| File | Purpose |
+|---|---|
+| [scripted_ppo.yaml](../configs/scripted_ppo.yaml) | PPO against scripted opponents (`training.mode: scripted`). |
+| [self_play.yaml](../configs/self_play.yaml) | Self-play with the archive pool, starting at curriculum C4. |
+| [human_bc.yaml](../configs/human_bc.yaml) | Behavior cloning from validated human data. |
+| [human_online.yaml](../configs/human_online.yaml) | Online PPO with a live human. |
+| [smoke.yaml](../configs/smoke.yaml), [self_play_smoke.yaml](../configs/self_play_smoke.yaml) | Tiny, fast CPU runs used by tests and to check an architecture change end to end. |
+
+#### `tests/` — executable checks
+
+| File | Covers |
+|---|---|
+| [test_engine.py](../tests/test_engine.py) | Tiles, legality and tile orientation, atomic rejection, scoring, observation privacy and seat rotation, scripted agents and heuristic scores, replay. |
+| [test_neural.py](../tests/test_neural.py) | Model contract, GAE, rollout and reward timing, PPO update, eval-mode consistency, `torch.compile` checkpoints, LR schedule, checkpoint restart and export. **Run this first after any architecture change.** |
+| [test_training.py](../tests/test_training.py) | Config rejection (incl. `hidden_size`), frozen benchmark, train / resume / self-play, exact restart (incl. linear LR). |
+| [test_human.py](../tests/test_human.py) | Seat authorization and stale inputs, log validation and quarantine, consent revocation, grouped splits, BC training (critic not supervised), online PPO collection with humans. |
+| [test_cli.py](../tests/test_cli.py) | Every script's `--help` plus an end-to-end train → evaluate → export run. |
