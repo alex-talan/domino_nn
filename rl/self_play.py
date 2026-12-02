@@ -31,16 +31,19 @@ class OpponentSchedule:
                 raise ValueError("Historical self-play requires a bootstrap archive")
             path = str(self.rng.choice(self.archive))
             if path not in self._cache:
-                self._cache[path] = NeuralAgent.from_checkpoint(path)
+                self._cache[path] = NeuralAgent.from_checkpoint(
+                    path, ruleset=self.config["rules"]["ruleset_version"],
+                )
             opponents = [self._cache[path]] * 2
             names = [Path(path).name] * 2
         else:
             sampling = self.config["scripted"]["sampling"]
             epsilon = self.config["scripted"]["epsilon_random"]
-            name, opponent = scripted_opponent(self.stage, self.rng, epsilon)
+            curriculum_set = self.config["scripted"].get("curriculum_set", "standard")
+            name, opponent = scripted_opponent(self.stage, self.rng, epsilon, curriculum_set)
             names, opponents = [name, name], [opponent, opponent]
             if sampling == "per_seat":
-                names[1], opponents[1] = scripted_opponent(self.stage, self.rng, epsilon)
+                names[1], opponents[1] = scripted_opponent(self.stage, self.rng, epsilon, curriculum_set)
             elif sampling != "per_team":
                 raise ValueError("scripted.sampling must be per_team or per_seat")
         controllers: list[DominoAgent | None] = [None] * 4

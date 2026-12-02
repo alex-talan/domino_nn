@@ -67,6 +67,19 @@ of the report, and promotion rejects mismatched suites. The composite score is w
 Reference neural results are reported separately, not inserted into that score. The initial evaluated policy establishes the incumbent; `best` does not mean that a strength target has been reached. Small smoke benchmarks are not
 statistically meaningful evidence of improvement. The paired normal interval is approximate; the Wilson interval is descriptive and does not model pairing.
 
+## Playing and training with the Domino Master
+
+The NN player can play in Domino Master games and be trained through the Master. See
+[docs/master-integration.md](docs/master-integration.md):
+
+- ruleset `double_six_partnership_v2` (the Master's blocked-game rule) and the v2
+  configs (`configs/*_v2.yaml`), with copies of the Players API strategies in the
+  curriculum and in `benchmark_v2`;
+- the NN Player API (`python -m serving`, `compose.yaml`, spec
+  [domino-nn-player-api.md](docs/specs/domino-nn-player-api.md));
+- PPO through the Master (`scripts/train_http.py`) and HTTP qualification
+  (`scripts/http_qualification.py`).
+
 ## Human demonstrations and behavior cloning
 
 ```powershell
@@ -79,7 +92,7 @@ At least three distinct matches are required for whole-match train/validation/te
 
 The same CLI supports `human_vs_neural`, `mixed_human_partner`, and `human_tournament_eval` with `--checkpoint`. The single local human's other team seat is scripted in human-vs-neural mode. In mixed mode, the neural controller is the human's partner. CLI games alone do not create PPO samples.
 
-Raw logs include private server replay seeds. **Do not distribute the raw directory to players or serve it through a client API.** A local operator with filesystem access is trusted; seat tokens are an in-process boundary, not operating-system isolation. Client views omit seeds and all other hands. Logs are retained until the operator deletes them. Restrict filesystem access using the host's permissions; no network service is started.
+Raw logs include private server replay seeds. **Do not distribute the raw directory to players or serve it through a client API.** A local operator with filesystem access is trusted; seat tokens are an in-process boundary, not operating-system isolation. Client views omit seeds and all other hands. Logs are retained until the operator deletes them. Restrict filesystem access using the host's permissions; the human workflows start no network service.
 
 Validation replays the exact pre-action state, verifies masks and accepted moves, rejects conflicting events, and reports quarantined sessions without silently training on them. Output must be a new, separate directory. The sanitized dataset contains only consented decision records and an integrity manifest. An abandoned hand's valid accepted human choices can still be used for BC.
 
@@ -117,7 +130,7 @@ action = agent.select_action(observation, action_mask, deterministic=True)
 All loaders use `torch.load(..., weights_only=True)` and verify versions, weights, and hashes. Still accept only artifacts from sources you trust; restricted loading is not a general resource-exhaustion sandbox. 
 ## Scope and remaining optional work
 
-Implemented: engine, observations, five scripted agents, PPO, scripted curriculum, self-play/archive pool, paired evaluation/promotion, consented CLI logs, replay validation, grouped BC, dedicated live-human PPO, checkpoint restart, and inference export. Engine modules have no PyTorch imports.
+Implemented: engine (rulesets v1 and v2), observations, seven scripted agents (including the Players API copies), NN Player API for the Master, PPO through the Master, PPO, scripted curriculum, self-play/archive pool, paired evaluation/promotion, consented CLI logs, replay validation, grouped BC, dedicated live-human PPO, checkpoint restart, and inference export. Engine modules have no PyTorch imports.
 
 Deferred: PettingZoo AEC adapter, networked/multiple-human sessions, optional scripted-demonstration BC generation, mixed-objective BC/PPO, recurrent/belief models, and GPU/distributed optimizations. JSON/JSONL is the experiment logger; TensorBoard is not required. The PyTorch skill is applied, but speculative compilation/mixed-precision changes are intentionally avoided for this small FP32 baseline.
 

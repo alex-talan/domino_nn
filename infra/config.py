@@ -6,7 +6,7 @@ import yaml
 
 from agents.policy_network import MODEL_CONFIG
 from domino.observation import OBS_SIZE, OBS_VERSION
-from domino.rules import ACTION_SIZE, ACTION_VERSION, RULESET_VERSION
+from domino.rules import ACTION_SIZE, ACTION_VERSION, RULESET_V1, SUPPORTED_RULESETS
 
 LR_SCHEDULES = ("constant", "linear")
 
@@ -58,12 +58,18 @@ class PPOConfig:
             raise ValueError("target_kl must be positive or null")
 
 
+# Mappings whose key set depends on another setting; an override replaces them whole.
+REPLACED_MAPPINGS = frozenset({"weights"})
+
+
 def merge(base: dict, overrides: dict) -> dict:
     result = deepcopy(base)
     for key, value in overrides.items():
         if key not in base:
             raise ValueError(f"Unknown configuration key: {key}")
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
+        if key in REPLACED_MAPPINGS:
+            result[key] = deepcopy(value)
+        elif isinstance(value, dict) and isinstance(result.get(key), dict):
             result[key] = merge(result[key], value)
         else:
             result[key] = deepcopy(value)
@@ -85,7 +91,7 @@ def load_config(path: str | Path) -> dict:
 def validate_config(config: dict) -> None:
     expected = {
         "rules": {
-            "ruleset_version": RULESET_VERSION, "num_players": 4, "max_pip": 6,
+            "num_players": 4, "max_pip": 6,
             "team_mapping": [0, 1, 0, 1], "opening_tile": [6, 6], "drawing_enabled": False,
         },
         "encoding": {
@@ -98,6 +104,12 @@ def validate_config(config: dict) -> None:
         for key, value in values.items():
             if config[section].get(key) != value:
                 raise ValueError(f"Incompatible V1 configuration: {section}.{key}")
+    ruleset = config["rules"].get("ruleset_version")
+    if ruleset not in SUPPORTED_RULESETS:
+        raise ValueError(f"Unsupported rules.ruleset_version: {ruleset!r}")
+    human_workflow = config["training"]["mode"] == "human_bc" or config["human"]["online_ppo_enabled"]
+    if human_workflow and ruleset != RULESET_V1:
+        raise ValueError("Human sessions and datasets use ruleset double_six_partnership_v1")
     PPOConfig(**config["ppo"])
     if config["training"]["mode"] not in ("scripted", "self_play", "human_bc"):
         raise ValueError("Unknown training mode")
@@ -113,11 +125,18 @@ def validate_config(config: dict) -> None:
         raise ValueError("Self-play probabilities must sum to 1")
     evaluation = config["evaluation"]
     weights = evaluation["weights"]
-    from rl.curriculum import AGENT_TYPES, CURRICULA
+    from evaluation.scenarios import BENCHMARK_OPPONENTS
+    from rl.curriculum import CURRICULUM_SETS
 
-    if set(weights) != set(AGENT_TYPES) or any(not math.isfinite(w) or w < 0 for w in weights.values()) or sum(weights.values()) <= 0:
-        raise ValueError("Benchmark requires nonnegative weights for all five baselines")
-    if config["scripted"]["initial_curriculum"] not in CURRICULA:
+    opponents = BENCHMARK_OPPONENTS.get(evaluation["benchmark_version"])
+    if opponents is None:
+        raise ValueError("Unknown evaluation.benchmark_version")
+    if set(weights) != set(opponents) or any(not math.isfinite(w) or w < 0 for w in weights.values()) or sum(weights.values()) <= 0:
+        raise ValueError("Benchmark requires nonnegative weights for exactly its baseline opponents")
+    curricula = CURRICULUM_SETS.get(config["scripted"].get("curriculum_set", "standard"))
+    if curricula is None:
+        raise ValueError("Unknown scripted.curriculum_set")
+    if config["scripted"]["initial_curriculum"] not in curricula:
         raise ValueError("Unknown curriculum")
     for section, keys in {
         "logging": ("save_every_updates",),

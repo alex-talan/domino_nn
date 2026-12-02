@@ -8,6 +8,7 @@ import torch
 from agents.base import DominoAgent
 from agents.policy_network import DominoActorCritic, unwrap_model
 from domino.env_adapter import DominoTurnEnv
+from domino.rules import RULESET_VERSION
 from infra.checkpoints import policy_version
 from rl.buffer import RolloutBatch
 from rl.transitions import Transition
@@ -17,7 +18,7 @@ ControllerSchedule = Callable[[int], tuple[list[DominoAgent | None], dict]]
 
 def collect_batch(
     model: DominoActorCritic, schedule: ControllerSchedule, rng: np.random.Generator,
-    min_learner_decisions: int, *, episode_offset: int = 0,
+    min_learner_decisions: int, *, episode_offset: int = 0, ruleset: str = RULESET_VERSION,
 ) -> RolloutBatch:
     if min_learner_decisions < 1:
         raise ValueError("Need at least one learner decision")
@@ -31,7 +32,7 @@ def collect_batch(
         if len(controllers) != 4 or all(c is not None for c in controllers):
             raise ValueError("A hand needs four controllers and at least one learner")
         seed = int(rng.integers(2**63 - 1))
-        env = DominoTurnEnv()
+        env = DominoTurnEnv(ruleset)
         env.reset(seed)
         pending: list[list[Transition]] = [[], [], [], []]
         while not env.is_terminal():

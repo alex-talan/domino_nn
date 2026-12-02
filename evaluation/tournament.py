@@ -7,8 +7,9 @@ import numpy as np
 from agents.base import DominoAgent
 from agents.neural_agent import NeuralAgent
 from domino.engine import DominoEngine
+from domino.rules import RULESET_VERSION
 from evaluation.metrics import summarize
-from evaluation.scenarios import BENCHMARK_VERSION, evaluation_seeds
+from evaluation.scenarios import BENCHMARK_OPPONENTS, BENCHMARK_VERSION, evaluation_seeds
 from infra.checkpoints import policy_version
 from infra.telemetry import source_revision
 from rl.curriculum import AGENT_TYPES
@@ -16,6 +17,7 @@ from rl.curriculum import AGENT_TYPES
 
 def paired_tournament(
     candidate: DominoAgent, opponent_factory: Callable[[int], DominoAgent], seeds: Sequence[int],
+    *, ruleset: str = RULESET_VERSION,
 ) -> dict:
     rewards, plies, blocks, diffs = [], [], [], []
     entropies, legal_counts = [], []
@@ -24,7 +26,7 @@ def paired_tournament(
     for seed in seeds:
         for learner_team in range(2):
             opponent = opponent_factory(seed)
-            engine = DominoEngine()
+            engine = DominoEngine(ruleset)
             engine.reset(seed)
             while not engine.state.terminated:
                 player = engine.state.current_player
@@ -63,15 +65,22 @@ def paired_tournament(
 def benchmark(
     candidate: NeuralAgent, hands: int, *, version: str = BENCHMARK_VERSION,
     seed_file: str | None = None, reference: NeuralAgent | None = None,
+    ruleset: str = RULESET_VERSION,
 ) -> dict:
-    if version != BENCHMARK_VERSION:
+    if version not in BENCHMARK_OPPONENTS:
         raise ValueError("Unknown benchmark version")
+    for agent in (candidate, reference):
+        if agent is not None and agent.ruleset not in (None, ruleset):
+            raise ValueError(f"Agent trained under {agent.ruleset!r} cannot be benchmarked under {ruleset!r}")
     seeds = evaluation_seeds(hands, seed_file)
-    scores = {name: paired_tournament(candidate, kind, seeds) for name, kind in AGENT_TYPES.items()}
+    scores = {
+        name: paired_tournament(candidate, AGENT_TYPES[name], seeds, ruleset=ruleset)
+        for name in BENCHMARK_OPPONENTS[version]
+    }
     if reference is not None:
-        scores["reference"] = paired_tournament(candidate, lambda _: reference, seeds)
+        scores["reference"] = paired_tournament(candidate, lambda _: reference, seeds, ruleset=ruleset)
     return {
-        "benchmark_version": version, "candidate_hash": policy_version(candidate.model),
+        "benchmark_version": version, "ruleset_version": ruleset, "candidate_hash": policy_version(candidate.model),
         "reference_hash": None if reference is None else policy_version(reference.model),
         "source_revision": source_revision(),
         "seeds": list(seeds),

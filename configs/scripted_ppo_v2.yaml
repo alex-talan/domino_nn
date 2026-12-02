@@ -1,0 +1,11 @@
+# Master-aligned training (ruleset v2, spec §2.5.1) against scripted partnerships,
+# including copies of the Players API strategies (spec §11.5).
+rules:
+  ruleset_version: double_six_partnership_v2
+training:
+  mode: scripted
+scripted:
+  curriculum_set: master
+evaluation:
+  benchmark_version: benchmark_v2
+  weights: {random: 1.0, greedy: 1.0, suit: 1.0, blocking: 1.0, partner: 1.0, master_greedy: 1.0, master_random: 1.0}

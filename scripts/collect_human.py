@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 from agents.neural_agent import NeuralAgent
+from domino.rules import RULESET_V1
 from human.online_collector import collect_online_batch
 from infra.checkpoints import save_checkpoint
 from infra.config import PPOConfig, load_config
@@ -29,7 +30,7 @@ if __name__ == "__main__":
     torch.set_num_threads(config["project"]["torch_threads"])
     seed_all(config["project"]["seed"])
     model = NeuralAgent.from_checkpoint(
-        args.checkpoint, resolve_device(config["project"]["device"])
+        args.checkpoint, resolve_device(config["project"]["device"]), ruleset=RULESET_V1,
     ).model
     optimizer = torch.optim.Adam(model.parameters(), lr=config["ppo"]["learning_rate"])
     ppo_config = PPOConfig(**config["ppo"])

@@ -36,13 +36,13 @@ description: Building and training neural networks with PyTorch. Use when implem
 
 ## 3. Project target and non-negotiable contracts
 
-Implement **V1** as specified: one four-player, double-six partnership domino hand; 28 unique tiles; seven tiles per player; no stock or draw; team 0 consists of seats 0 and 2, team 1 seats 1 and 3; the owner of `[6|6]` opens with that tile. Turns advance clockwise; players must pass if and only if they have no placement. A hand ends when a player empties their hand or after four consecutive passes. On a block, compare the **total remaining pip count of both teammates**; equality is a draw.
+Implement **V1** as specified: one four-player, double-six partnership domino hand; 28 unique tiles; seven tiles per player; no stock or draw; team 0 consists of seats 0 and 2, team 1 seats 1 and 3; the owner of `[6|6]` opens with that tile. Turns advance clockwise; players must pass if and only if they have no placement. A hand ends when a player empties their hand or after four consecutive passes. On a block, ruleset v1 compares the **total remaining pip count of both teammates** (equality is a draw); ruleset v2 (Master-aligned, spec §2.5.1) compares the **blocker (last placer) with the next seat**, ties to the blocker's team.
 
 Preserve these versioned model interfaces exactly:
 
 | Contract | Required V1 value |
 | --- | --- |
-| Ruleset version | `double_six_partnership_v1` |
+| Ruleset version | `double_six_partnership_v1` (default) or `double_six_partnership_v2` (spec §2.5.1) |
 | Observation version | `obs104_v1` |
 | Action version | `actions57_v1` |
 | Tile IDs | 28 IDs, `0..27`, ordered with `combinations_with_replacement(range(7), 2)` |
@@ -50,7 +50,7 @@ Preserve these versioned model interfaces exactly:
 | Action mask | Boolean vector of length `57`; opening mask only `[6|6]` left; pass only when forced |
 | Observation | `float32` vector of length `104`, with precisely the index ranges in §6 |
 | Model | Shared actor-critic: `104 → 256 → 256`, actor `→ 57` logits, critic `→ 1` value |
-| Rewards | Terminal `+1` per winning teammate, `-1` per losing teammate, `0` for a draw; intermediate `0` |
+| Rewards | Terminal `+1` per winning teammate, `-1` per losing teammate, `0` for a draw (v1 only); intermediate `0` |
 
 **Observation layout, zero-based half-open indexing:**
 

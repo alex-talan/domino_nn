@@ -39,6 +39,8 @@ def train(
     ppo_config = PPOConfig(**config["ppo"])
     lr_scheduler = build_lr_scheduler(optimizer, ppo_config)
     rng = np.random.default_rng(config["project"]["seed"])
+    ruleset = config["rules"]["ruleset_version"]
+    init_ruleset: str | None = None
     schedule = OpponentSchedule(config, rng, config["scripted"]["initial_curriculum"])
     directory = Path(config["logging"]["checkpoints_dir"]) / run_name
     run_dir = Path(config["logging"]["output_dir"]) / run_name
@@ -49,13 +51,17 @@ def train(
     update = decisions = episode_offset = stage_start = 0
     incumbent: dict = {}
     if init_checkpoint or resume:
-        loaded = load_checkpoint(init_checkpoint or resume, device)
+        # A run may start from weights trained under another ruleset; it never resumes across them.
+        loaded = load_checkpoint(init_checkpoint or resume, device, ruleset=ruleset if resume else None)
+        init_ruleset = loaded["ruleset_version"]
         model.load_state_dict(loaded["model_state_dict"])
         model.rollout_update_index = loaded.get("rollout_update_index", 0)
         if resume:
             if loaded.get("artifact_type") != "training":
                 raise ValueError("Resume requires a training checkpoint")
             previous = loaded["resolved_config"]
+            # Runs saved before scripted.curriculum_set existed used the standard curriculum.
+            previous = {**previous, "scripted": {"curriculum_set": "standard", **previous["scripted"]}}
             for key in ("project", "rules", "encoding", "model", "training", "self_play", "scripted", "evaluation"):
                 if previous[key] != config[key]:
                     raise ValueError(f"Resume changes incompatible setting: {key}")
@@ -80,7 +86,11 @@ def train(
                 raise ValueError("Resume requires the original run directory and best checkpoint")
             restore_rng(loaded["rng_states"])
     write_json(run_dir / "config.json", config)
-    write_json(run_dir / "provenance.json", {**provenance(), "device": str(device)})
+    write_json(run_dir / "provenance.json", {
+        **provenance(), "device": str(device), "ruleset_version": ruleset,
+        "init_checkpoint": init_checkpoint,
+        "init_checkpoint_ruleset": init_ruleset if init_checkpoint else None,
+    })
 
     def state() -> dict:
         return {
@@ -91,7 +101,7 @@ def train(
 
     def save(path: Path, report: dict) -> None:
         save_checkpoint(path, model, optimizer, config, update, decisions, report, state())
-        restored = load_checkpoint(path, device)
+        restored = load_checkpoint(path, device, ruleset=ruleset)
         if path.name == "best.pt" and restored["policy_version"] != report["candidate_hash"]:
             raise ValueError("Promoted checkpoint differs from the evaluated candidate")
 
@@ -102,7 +112,7 @@ def train(
             return benchmark(
                 NeuralAgent(model), settings["hands_per_major_opponent"],
                 version=settings["benchmark_version"], seed_file=settings["fixed_seed_file"],
-                reference=reference,
+                reference=reference, ruleset=ruleset,
             )
 
     if not incumbent:
@@ -118,6 +128,7 @@ def train(
         start = time.perf_counter()
         batch = collect_batch(
             model, schedule, rng, ppo_config.rollout_learner_decisions, episode_offset=episode_offset,
+            ruleset=ruleset,
         )
         episode_offset += len(batch.episodes)
         decisions += len(batch)
@@ -126,7 +137,7 @@ def train(
         lr_scheduler.step()
         if update % config["evaluation"]["evaluate_every_updates"] == 0 or update == ppo_config.max_updates:
             with torch.random.fork_rng():
-                reference = NeuralAgent.from_checkpoint(directory / "best.pt")
+                reference = NeuralAgent.from_checkpoint(directory / "best.pt", ruleset=ruleset)
             latest_report = evaluate(reference)
             write_json(run_dir / f"evaluation_{update:06d}.json", latest_report)
             promoted = should_promote(latest_report, incumbent, config["evaluation"])

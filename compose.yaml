@@ -1,0 +1,34 @@
+# Four NN Player API instances (one image), one per Master seat, on host ports 8100-8103
+# (workspace docs/ports.md). Configure the Master's Domino:PlayerEndpoints accordingly;
+# any subset can be used together with other player APIs.
+#
+#   $env:NN_RUN = "scripted_v2"          # checkpoints/<NN_RUN>/best.pt
+#   docker compose up --build -d
+name: domino-nn
+
+x-nn-player: &nn-player
+  image: domino-nn-player:local
+  build:
+    context: .
+  environment:
+    NN_CHECKPOINT: /checkpoints/${NN_RUN:-scripted_v2}/${NN_CHECKPOINT_FILE:-best.pt}
+    NN_EXPECTED_RULESET: ${NN_EXPECTED_RULESET:-double_six_partnership_v2}
+    NN_DETERMINISTIC: ${NN_DETERMINISTIC:-true}
+    APP_HOST: 0.0.0.0
+    APP_PORT: "8100"
+  volumes:
+    - ./checkpoints:/checkpoints:ro
+
+services:
+  nn-p0:
+    <<: *nn-player
+    ports: ["8100:8100"]
+  nn-p1:
+    <<: *nn-player
+    ports: ["8101:8100"]
+  nn-p2:
+    <<: *nn-player
+    ports: ["8102:8100"]
+  nn-p3:
+    <<: *nn-player
+    ports: ["8103:8100"]

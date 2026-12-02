@@ -9,20 +9,24 @@ from infra.checkpoints import load_checkpoint
 
 
 class NeuralAgent:
-    def __init__(self, model: DominoActorCritic) -> None:
+    def __init__(self, model: DominoActorCritic, *, ruleset: str | None = None) -> None:
         self.model = model
+        # Ruleset the weights were trained under (None for an in-memory model).
+        self.ruleset = ruleset
         self.model.eval()
         self.device = next(model.parameters()).device
 
     @classmethod
-    def from_checkpoint(cls, path: str | Path, device: str | torch.device = "cpu") -> "NeuralAgent":
+    def from_checkpoint(
+        cls, path: str | Path, device: str | torch.device = "cpu", *, ruleset: str | None = None,
+    ) -> "NeuralAgent":
         devices = [torch.device(device).index or 0] if torch.device(device).type == "cuda" else []
         with torch.random.fork_rng(devices=devices):
-            payload = load_checkpoint(path, device)
+            payload = load_checkpoint(path, device, ruleset=ruleset)
             model = DominoActorCritic().to(device)
             model.load_state_dict(payload["model_state_dict"])
             model.rollout_update_index = payload.get("rollout_update_index", 0)
-        return cls(model)
+        return cls(model, ruleset=payload["ruleset_version"])
 
     def select_action(
         self, observation: np.ndarray, action_mask: np.ndarray, *, deterministic: bool = False

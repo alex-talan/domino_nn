@@ -1,0 +1,12 @@
+# Master-aligned self-play (ruleset v2). Start from a v2 scripted run:
+#   python scripts/train.py --config configs/self_play_v2.yaml --init-checkpoint checkpoints/scripted_v2/best.pt
+rules:
+  ruleset_version: double_six_partnership_v2
+training:
+  mode: self_play
+scripted:
+  initial_curriculum: C4
+  curriculum_set: master
+evaluation:
+  benchmark_version: benchmark_v2
+  weights: {random: 1.0, greedy: 1.0, suit: 1.0, blocking: 1.0, partner: 1.0, master_greedy: 1.0, master_random: 1.0}

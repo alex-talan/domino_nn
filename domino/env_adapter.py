@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from domino.engine import DominoEngine
 from domino.rewards import terminal_rewards
+from domino.rules import RULESET_VERSION
 from domino.types import PlayerObservation, PublicEvent
 
 
@@ -15,8 +16,8 @@ class StepResult:
 
 
 class DominoTurnEnv:
-    def __init__(self, *, debug: bool = True) -> None:
-        self.engine = DominoEngine(debug=debug)
+    def __init__(self, ruleset: str = RULESET_VERSION, *, debug: bool = True) -> None:
+        self.engine = DominoEngine(ruleset, debug=debug)
 
     def reset(self, seed: int | None = None) -> PlayerObservation:
         self.engine.reset(seed)

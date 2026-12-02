@@ -4,7 +4,17 @@ import numpy as np
 
 from domino.tiles import TILES, checked_int
 
-RULESET_VERSION = "double_six_partnership_v1"
+RULESET_V1 = "double_six_partnership_v1"
+# Master-aligned: a block compares the blocker (last placer) with the next seat (spec §2.5.1).
+RULESET_V2 = "double_six_partnership_v2"
+SUPPORTED_RULESETS = (RULESET_V1, RULESET_V2)
+RULESET_VERSION = RULESET_V1  # default ruleset
+
+
+def checked_ruleset(ruleset: str) -> str:
+    if ruleset not in SUPPORTED_RULESETS:
+        raise ValueError(f"Unsupported ruleset: {ruleset}")
+    return ruleset
 ACTION_VERSION = "actions57_v1"
 ACTION_SIZE = 57
 PASS_ACTION = 56

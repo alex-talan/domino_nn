@@ -4,8 +4,8 @@ import numpy as np
 
 from domino.observation import encode_observation
 from domino.rules import (
-    RULESET_VERSION, IllegalActionError, action_side, action_tile_id,
-    legal_action_mask, new_endpoints,
+    RULESET_V2, RULESET_VERSION, IllegalActionError, action_side, action_tile_id,
+    checked_ruleset, legal_action_mask, new_endpoints,
 )
 from domino.tiles import TILES, checked_int, tile_pips
 from domino.types import GameState, HandResult, PlayerObservation, PublicEvent
@@ -13,8 +13,7 @@ from domino.types import GameState, HandResult, PlayerObservation, PublicEvent
 
 class DominoEngine:
     def __init__(self, ruleset: str = RULESET_VERSION, *, debug: bool = True) -> None:
-        if ruleset != RULESET_VERSION:
-            raise ValueError(f"Unsupported ruleset: {ruleset}")
+        self.ruleset = checked_ruleset(ruleset)
         self.debug = debug
         self._state: GameState | None = None
         self.seed: int | None = None
@@ -75,6 +74,7 @@ class DominoEngine:
             state.played.add(tile)
             state.left, state.right = after_left, after_right
             state.consecutive_passes = 0
+            state.last_placer = player
             if not state.hands[player]:
                 state.terminated = True
                 state.winner_team = player % 2
@@ -84,9 +84,8 @@ class DominoEngine:
             state.void_suits[player].update((left, right))
             state.consecutive_passes += 1
             if state.consecutive_passes == 4:
-                totals = self.team_pips()
                 state.terminated = True
-                state.winner_team = None if totals[0] == totals[1] else int(totals[1] < totals[0])
+                state.winner_team = self._block_winner()
                 state.terminal_reason = "BLOCK"
         state.history.append(event)
         if not state.terminated:
@@ -94,6 +93,23 @@ class DominoEngine:
         if self.debug:
             self.assert_invariants()
         return event
+
+    def _block_winner(self) -> int | None:
+        if self.ruleset == RULESET_V2:
+            blocker, compared = self.block_comparison()
+            return blocker % 2 if compared[0] <= compared[1] else (blocker + 1) % 2
+        totals = self.team_pips()
+        return None if totals[0] == totals[1] else int(totals[1] < totals[0])
+
+    def block_comparison(self) -> tuple[int, tuple[int, int]]:
+        """v2: the blocker (last placer) and the pips of (blocker, next seat)."""
+        state = self.state
+        blocker = state.last_placer
+        assert blocker is not None, "A block always follows at least the opening placement"
+        return blocker, (self.seat_pips(blocker), self.seat_pips((blocker + 1) % 4))
+
+    def seat_pips(self, player: int) -> int:
+        return sum(tile_pips(t) for t in self.state.hands[player])
 
     def team_pips(self) -> tuple[int, int]:
         totals = [
@@ -107,6 +123,11 @@ class DominoEngine:
         if not state.terminated:
             return None
         assert state.terminal_reason is not None
+        if state.terminal_reason == "BLOCK" and self.ruleset == RULESET_V2:
+            blocker, compared = self.block_comparison()
+            return HandResult(
+                state.winner_team, state.terminal_reason, self.team_pips(), blocker, compared,
+            )
         return HandResult(state.winner_team, state.terminal_reason, self.team_pips())
 
     def assert_invariants(self) -> None:
@@ -126,5 +147,9 @@ class DominoEngine:
                 for t in state.hands[player]
             )
         assert state.terminated == (state.terminal_reason is not None)
+        if not state.played:
+            assert state.last_placer is None
+        if state.terminated and self.ruleset == RULESET_V2:
+            assert state.winner_team in (0, 1), "v2 has no draws"
         if not state.terminated:
             assert all(state.hands)

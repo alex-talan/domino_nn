@@ -10,10 +10,12 @@ requires-python = ">=3.11"
 dependencies = ["numpy>=1.26,<3", "torch>=2.6,<3", "PyYAML>=6,<7"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10"]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1"]
+# NN Player API for the Domino Master (docs/specs/domino-nn-player-api.md); tested: fastapi 0.165.0, uvicorn 0.55.0
+serve = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 
 [tool.setuptools.packages.find]
-include = ["domino*", "agents*", "rl*", "infra*", "evaluation*", "human*"]
+include = ["domino*", "agents*", "rl*", "infra*", "evaluation*", "human*", "serving*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

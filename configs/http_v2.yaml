@@ -1,0 +1,14 @@
+# PPO through the Master against Players API strategies, with self-play and archived
+# opponents (ruleset v2). Start the Master and the opponent pools first; see docs/training.md.
+rules:
+  ruleset_version: double_six_partnership_v2
+training:
+  mode: self_play
+scripted:
+  initial_curriculum: C4
+  curriculum_set: master
+evaluation:
+  benchmark_version: benchmark_v2
+  weights: {random: 1.0, greedy: 1.0, suit: 1.0, blocking: 1.0, partner: 1.0, master_greedy: 1.0, master_random: 1.0}
+http_training:
+  mix: {scripted: 0.5, self_play: 0.3, archive: 0.2}

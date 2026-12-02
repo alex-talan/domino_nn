@@ -1,0 +1,19 @@
+# Bounded ruleset-v2 smoke run (seconds, not a meaningful training result).
+rules:
+  ruleset_version: double_six_partnership_v2
+project:
+  device: cpu
+ppo:
+  max_updates: 2
+  rollout_learner_decisions: 128
+  minibatch_size: 64
+  epochs_per_update: 2
+scripted:
+  curriculum_set: master
+evaluation:
+  benchmark_version: benchmark_v2
+  weights: {random: 1.0, greedy: 1.0, suit: 1.0, blocking: 1.0, partner: 1.0, master_greedy: 1.0, master_random: 1.0}
+  hands_per_major_opponent: 20
+  evaluate_every_updates: 1
+logging:
+  save_every_updates: 1

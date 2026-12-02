@@ -48,6 +48,7 @@ self_play:
 scripted:
   initial_curriculum: C0
   tie_break: lowest_action_id
+  curriculum_set: standard   # standard | master (adds Players API strategies)
   epsilon_random: 0.0
   sampling: per_team
   promotion_score: 0.55
@@ -69,6 +70,18 @@ evaluation:
   weights: {random: 1.0, greedy: 1.0, suit: 1.0, blocking: 1.0, partner: 1.0}
   promotion_margin: 0.01
   maximum_regression: 0.02
+http_training:              # scripts/train_http.py (PPO through the Master API, ruleset v2)
+  master_urls: ["http://localhost:7000"]   # several Master instances run batches in parallel
+  learner_host: 127.0.0.1
+  learner_port: 8110
+  learner_url: null          # URL the Master uses for the learner (default http://learner_host:learner_port)
+  games_per_batch: 40        # deals per POST /start call
+  client_timeout_seconds: 3600
+  # Opponent seat endpoints (p0..p3). For each batch the learner replaces its own team's seats.
+  opponent_pools:
+    - ["http://localhost:5001", "http://localhost:5002", "http://localhost:5003", "http://localhost:5004"]
+  mix: {scripted: 1.0, self_play: 0.0, archive: 0.0}
+  archive_port: 8111         # in-process frozen archived checkpoint (mix.archive)
 logging:
   output_dir: runs
   checkpoints_dir: checkpoints

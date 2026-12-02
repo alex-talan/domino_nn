@@ -104,6 +104,17 @@ Any successful placement resets `consecutive_passes` to zero; each pass incremen
 
 The hand ends immediately when any player places their last tile. That player's **team** wins. If the game blocks, sum the pip totals of **all unplayed tiles in both hands belonging to each team**. The team with fewer remaining pips wins; an equal pip total is a draw. Winner representation: `winner_team in {0, 1, None}` where `None` is used only for a blocked draw (or an intentionally marked draw in a future ruleset).
 
+#### 2.5.1 Ruleset versions
+
+Two rulesets are supported. They differ **only** in how a blocked hand is resolved; tiles, dealing, opening, legality, passing, observations (`obs104_v1`) and actions (`actions57_v1`) are identical.
+
+| Ruleset | Blocked-hand resolution | Draws |
+|---|---|---|
+| `double_six_partnership_v1` (default) | Sum the remaining pips of **both teammates** per team; fewer pips wins; equal totals draw. | Yes |
+| `double_six_partnership_v2` (Master-aligned) | The **blocker** is the player who placed the last tile (not a later passer). Compare only the blocker's remaining pips with those of the **next seat** `(blocker + 1) % 4`. The lower total wins for that player's team; **equal totals go to the blocker's team**. The other two hands are ignored. | No |
+
+`double_six_partnership_v2` matches the Master API (`master_api/docs/specs/domino-master.md`, Step 4). Training aimed at playing through the Master uses v2. A checkpoint records the ruleset it was trained under; evaluation, archived opponents and resumed runs must use that same ruleset, while `--init-checkpoint` may start a v2 run from v1 weights (the encodings are identical) and records the source ruleset in the run provenance. Human-play sessions and datasets remain on v1.
+
 ### 2.6 Game validity invariants
 
 The following must hold after every action:
@@ -448,7 +459,7 @@ Do not expose `GameState` directly to agents or over a human-client API. Introdu
 
 ```python
 class DominoEngine:
-    def __init__(self, ruleset: str = "double_six_partnership_v1") -> None: ...
+    def __init__(self, ruleset: str = "double_six_partnership_v1") -> None: ...  # or "double_six_partnership_v2"
 
     def reset(self, seed: int | None = None) -> None:
         """Seed RNG, shuffle, deal 7 each, find [6|6] holder."""
@@ -475,7 +486,7 @@ The engine performs action processing atomically:
 3. Capture current endpoints for the public event.
 4. If placing: remove the tile from the active hand, orient it, add to `played`, reset consecutive passes, and check for an empty hand.
 5. If passing: add current endpoint pips to `void_suits[player]`; increment consecutive passes; check for a block.
-6. If blocking: compute team pip totals from **all four remaining hands** and resolve winner or draw.
+6. If blocking: resolve the winner with the active ruleset (§2.5.1): v1 compares team pip totals from **all four remaining hands** (winner or draw); v2 compares the blocker (last placer) with the next seat, ties to the blocker's team.
 7. Append a public event. If not terminal, advance `current_player = (current_player + 1) % 4`.
 8. Assert global invariants in debug/test builds, return the event.
 
@@ -889,6 +900,28 @@ Beginning opponents should be simple and later opponents stronger/more varied:
 - **C4:** Mixed heuristics + archived learned policies + current self-play.
 
 These are *starting prescriptions*, not universal optimal mixtures. Promote stages based on frozen benchmark results and elapsed sample budget, not mere self-play win rate.
+
+### 11.5 Players API strategy copies and the Master-aligned benchmark
+
+Two additional scripted agents reproduce the strategies served by the Players API (`players_api/docs/specs/domino-players.md` §4), so the learner meets in-process the same opponents it faces through the Master. LEFT corresponds to the Master's `head`, RIGHT to `tail`.
+
+| Agent (`AGENT_TYPES` name) | Rule |
+|---|---|
+| `MasterGreedyAgent` (`master_greedy`) | Play the legal tile with the most pips; ties broken by a seeded uniform choice (lowest tile ID in deterministic mode). If the tile fits both ends, choose the end after which more of the remaining own tiles match either end; prefer LEFT on a tie. Otherwise use its only matching end. |
+| `MasterRandomAgent` (`master_random`) | Draw one random permutation of the 28 tile IDs per agent instance (agents are created per hand) to emulate the Master's dealt hand order; play the first playable own tile in that order, at LEFT when it matches, otherwise RIGHT. |
+
+Both pass only when forced and open with `[6|6]`.
+
+`scripted.curriculum_set` selects the stage mixtures: `standard` (§11.4, default; the two agents have weight 0, so sampling is unchanged) or `master`:
+
+| Stage | random | greedy | suit | blocking | partner | master_greedy | master_random |
+|---|---|---|---|---|---|---|---|
+| C0 | .50 | 0 | 0 | 0 | 0 | 0 | .50 |
+| C1 | .25 | .25 | 0 | 0 | 0 | .25 | .25 |
+| C2 | .10 | .15 | .20 | .15 | 0 | .20 | .20 |
+| C3, C4 | .05 | .10 | .20 | .20 | .15 | .15 | .15 |
+
+Benchmark suites: `benchmark_v1` uses the five §11.2 opponents; `benchmark_v2` adds `master_greedy` and `master_random`. `evaluation.weights` must name exactly the opponents of the selected suite. Master-aligned configurations (`configs/*_v2.yaml`) use ruleset v2, the `master` curriculum and `benchmark_v2`.
 
 ## 12. Training process A: programmed agents and self-play
 
@@ -1336,7 +1369,8 @@ Runtime: `numpy`, `torch`, `pyyaml`; optional `pettingzoo` and `gymnasium` for A
 - Empty-hand termination gives winning team and opposite rewards.
 - Exactly four consecutive passes resolve a block.
 - A placement resets the pass counter.
-- Blocked winner determined by **total partnership pips**; equal totals draw.
+- v1: blocked winner determined by **total partnership pips**; equal totals draw.
+- v2: blocked winner determined by **blocker vs. next seat** pips; equal totals go to the blocker's team; no draws.
 - Public event history replays to identical endpoints, actions, and winner.
 - Reset seed controls the full dealt state reproducibly.
 

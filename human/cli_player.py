@@ -2,7 +2,7 @@ import numpy as np
 
 from agents.neural_agent import NeuralAgent
 from agents.random_agent import RandomLegalAgent
-from domino.rules import action_side
+from domino.rules import RULESET_V1, action_side
 from domino.tiles import TILES
 from human.protocol import ActionRequest
 from human.session import HumanSession
@@ -46,7 +46,8 @@ def play_cli(
         raise ValueError("Neural play requires --checkpoint")
     session = HumanSession(human_seat, consent=consent, log_dir=log_dir if consent else None)
     random_agent = RandomLegalAgent()
-    neural = NeuralAgent.from_checkpoint(checkpoint) if checkpoint else None
+    # Human sessions use ruleset v1 (spec §2.5.1); refuse weights trained under another ruleset.
+    neural = NeuralAgent.from_checkpoint(checkpoint, ruleset=RULESET_V1) if checkpoint else None
     while not session.engine.state.terminated:
         seat = session.engine.state.current_player
         if seat == human_seat:

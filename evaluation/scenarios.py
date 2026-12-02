@@ -1,6 +1,11 @@
 from pathlib import Path
 
 BENCHMARK_VERSION = "benchmark_v1"
+# Opponent suites per benchmark version. v2 adds the Players API strategies (spec §11.5).
+BENCHMARK_OPPONENTS = {
+    "benchmark_v1": ("random", "greedy", "suit", "blocking", "partner"),
+    "benchmark_v2": ("random", "greedy", "suit", "blocking", "partner", "master_greedy", "master_random"),
+}
 BENCHMARK_SEEDS = tuple(range(1_000_000, 1_005_000))
 
 

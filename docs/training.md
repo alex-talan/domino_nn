@@ -426,6 +426,8 @@ Every config in [configs/](../configs) is **merged over** [base.yaml](../configs
 | `human_bc.yaml` | Step 5.3 (`training.mode: human_bc`) |
 | `human_online.yaml` | Step 5.5 (`human.online_ppo_enabled: true`, 1 update) |
 | `smoke.yaml`, `self_play_smoke.yaml` | Fast pipeline checks |
+| `scripted_ppo_v2.yaml`, `self_play_v2.yaml`, `smoke_v2.yaml` | Master-aligned ruleset v2 with the `master` curriculum and `benchmark_v2` ([master-integration.md](master-integration.md)) |
+| `http_v2.yaml`, `http_smoke_v2.yaml` | PPO through the Master API (`scripts/train_http.py`) |
 
 ### 7.2 Knobs you are most likely to change
 

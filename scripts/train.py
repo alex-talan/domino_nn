@@ -12,8 +12,15 @@ def main() -> None:
     initialization.add_argument("--init-checkpoint")
     initialization.add_argument("--resume")
     parser.add_argument("--human-data")
+    parser.add_argument(
+        "--max-updates", type=int, help="Override ppo.max_updates (bounded runs; may change on --resume)",
+    )
     args = parser.parse_args()
     config = load_config(args.config)
+    if args.max_updates is not None:
+        if args.max_updates < 1:
+            parser.error("--max-updates must be positive")
+        config["ppo"]["max_updates"] = args.max_updates
     run_name = args.run_name or Path(args.config).stem
     if config["training"]["mode"] == "human_bc":
         from human.behavior_cloning import train_bc

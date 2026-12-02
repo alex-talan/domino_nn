@@ -9,12 +9,13 @@ import torch
 
 from agents.policy_network import MODEL_ARCHITECTURE, DominoActorCritic, unwrap_model
 from domino.observation import OBS_VERSION
-from domino.rules import ACTION_VERSION, RULESET_VERSION
+from domino.rules import ACTION_VERSION, SUPPORTED_RULESETS
 from infra.telemetry import source_revision
 
+# The ruleset is stored per checkpoint (spec §2.5.1); the encodings and network are fixed.
 VERSIONS = {
-    "ruleset_version": RULESET_VERSION, "obs_version": OBS_VERSION,
-    "action_version": ACTION_VERSION, "model_architecture": MODEL_ARCHITECTURE,
+    "obs_version": OBS_VERSION, "action_version": ACTION_VERSION,
+    "model_architecture": MODEL_ARCHITECTURE,
 }
 
 
@@ -69,7 +70,8 @@ def save_checkpoint(
     # Save the uncompiled module so keys never carry torch.compile's "_orig_mod." prefix.
     model = unwrap_model(model)
     atomic_save({
-        **VERSIONS, "artifact_type": "training", "model_state_dict": model.state_dict(),
+        **VERSIONS, "ruleset_version": config["rules"]["ruleset_version"],
+        "artifact_type": "training", "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(), "resolved_config": config,
         "global_update": update, "total_learner_decisions": total_decisions,
         "policy_version": policy_version(model), "rng_states": capture_rng(),
@@ -79,13 +81,22 @@ def save_checkpoint(
     }, path)
 
 
-def load_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> dict:
+def load_checkpoint(
+    path: str | Path, device: str | torch.device = "cpu", *, ruleset: str | None = None,
+) -> dict:
+    """Load and verify a checkpoint; with `ruleset`, refuse one trained under another ruleset."""
     payload = torch.load(path, map_location=device, weights_only=True)
     if not isinstance(payload, dict):
         raise ValueError("Checkpoint must contain a versioned mapping")
     for key, expected in VERSIONS.items():
         if payload.get(key) != expected:
             raise ValueError(f"Incompatible checkpoint {key}: {payload.get(key)!r}")
+    if payload.get("ruleset_version") not in SUPPORTED_RULESETS:
+        raise ValueError(f"Incompatible checkpoint ruleset_version: {payload.get('ruleset_version')!r}")
+    if ruleset is not None and payload["ruleset_version"] != ruleset:
+        raise ValueError(
+            f"Checkpoint was trained under {payload['ruleset_version']!r}, expected {ruleset!r}"
+        )
     devices = [torch.device(device).index or 0] if torch.device(device).type == "cuda" else []
     with torch.random.fork_rng(devices=devices):
         model = DominoActorCritic().to(device)
@@ -101,7 +112,7 @@ def load_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> dic
 def export_policy(source: str | Path, destination: str | Path) -> None:
     payload = load_checkpoint(source)
     atomic_save({
-        **VERSIONS, "artifact_type": "inference",
+        **VERSIONS, "ruleset_version": payload["ruleset_version"], "artifact_type": "inference",
         "model_state_dict": payload["model_state_dict"],
         "policy_version": payload["policy_version"],
         "rollout_update_index": payload.get("rollout_update_index", 0),

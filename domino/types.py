@@ -32,6 +32,7 @@ class GameState:
     terminated: bool = False
     winner_team: int | None = None
     terminal_reason: Literal["EMPTY_HAND", "BLOCK"] | None = None
+    last_placer: int | None = None
 
 
 class PlayerObservation(TypedDict):
@@ -44,3 +45,6 @@ class HandResult:
     winner_team: int | None
     terminal_reason: Literal["EMPTY_HAND", "BLOCK"]
     team_pips: tuple[int, int]
+    # v2 blocks only: the blocker seat and the (blocker, next seat) pip totals compared.
+    blocker: int | None = None
+    compared_pips: tuple[int, int] | None = None
